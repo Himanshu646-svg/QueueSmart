@@ -1,0 +1,15 @@
+{
+  "name": "queuesmart",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "start:backend": "npm --prefix backend start",
+    "dev:frontend": "npm --prefix Frontend run dev",
+    "lint": "npm --prefix Frontend run lint",
+    "build": "npm --prefix Frontend run build"
+  },
+  "author": "",
+  "license": "ISC",
+  "description": "QueueSmart self-checkout application"
+}
