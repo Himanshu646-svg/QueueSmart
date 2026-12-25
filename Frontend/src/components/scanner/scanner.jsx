@@ -1,9 +1,21 @@
+
 import { useEffect, useRef, useState } from "react";
-import { Html5Qrcode } from "html5-qrcode";
+import {
+    Html5Qrcode,
+    Html5QrcodeSupportedFormats
+} from "html5-qrcode";
 
 const cameraConfig = {
     fps: 10,
     qrbox: { width: 250, height: 150 },
+    formatsToSupport: [
+        Html5QrcodeSupportedFormats.EAN_13,
+        Html5QrcodeSupportedFormats.EAN_8,
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.UPC_E,
+        Html5QrcodeSupportedFormats.CODE_128,
+        Html5QrcodeSupportedFormats.CODE_39
+    ]
 };
 
 function getErrorMessage(error) {
@@ -16,9 +28,11 @@ function releaseAttachedCameraTracks() {
 
     videoElements.forEach((video) => {
         const stream = video.srcObject;
+
         if (stream && typeof stream.getTracks === "function") {
             stream.getTracks().forEach((track) => track.stop());
         }
+
         video.pause();
         video.srcObject = null;
     });
@@ -31,6 +45,7 @@ function Scanner({ onScanSuccess }) {
     const stopPromiseRef = useRef(null);
     const scanHandledRef = useRef(false);
     const stopRequestedRef = useRef(false);
+
     const [isStarting, setIsStarting] = useState(false);
     const [isScanning, setIsScanning] = useState(false);
     const [isStopping, setIsStopping] = useState(false);
@@ -39,7 +54,11 @@ function Scanner({ onScanSuccess }) {
 
     useEffect(() => {
         mountedRef.current = true;
-        const scanner = new Html5Qrcode("reader", { verbose: false });
+
+        const scanner = new Html5Qrcode("reader", {
+            verbose: false
+        });
+
         scannerRef.current = scanner;
 
         return () => {
@@ -52,7 +71,7 @@ function Scanner({ onScanSuccess }) {
                         try {
                             await startPromiseRef.current;
                         } catch {
-                            // A failed start is reported by the start handler.
+                            // Start failure is handled by the start handler.
                         }
                     }
 
@@ -60,15 +79,20 @@ function Scanner({ onScanSuccess }) {
                         await stopPromiseRef.current;
                     } else {
                         releaseAttachedCameraTracks();
+
                         if (scanner.isScanning) {
                             await scanner.stop();
                         } else {
                             scanner.clear();
                         }
                     }
+
                     scanner.clear();
                 } catch (cleanupError) {
-                    console.error("Unable to release the scanner camera.", cleanupError);
+                    console.error(
+                        "Unable to release the scanner camera.",
+                        cleanupError
+                    );
                 }
             };
 
@@ -78,36 +102,53 @@ function Scanner({ onScanSuccess }) {
 
     const stopScanning = async () => {
         const scanner = scannerRef.current;
+
         if (!scanner) return;
 
         if (startPromiseRef.current) {
             if (stopRequestedRef.current) return;
+
             stopRequestedRef.current = true;
             setIsStopping(true);
             setError("");
 
             try {
                 await startPromiseRef.current;
+
                 releaseAttachedCameraTracks();
+
                 if (scanner.isScanning) {
                     await scanner.stop();
                 } else {
                     scanner.clear();
                 }
-                if (mountedRef.current) setIsScanning(false);
+
+                if (mountedRef.current) {
+                    setIsScanning(false);
+                }
             } catch (stopError) {
-                if (mountedRef.current) setError(getErrorMessage(stopError));
+                if (mountedRef.current) {
+                    setError(getErrorMessage(stopError));
+                }
             } finally {
                 stopRequestedRef.current = false;
-                if (mountedRef.current) setIsStopping(false);
+
+                if (mountedRef.current) {
+                    setIsStopping(false);
+                }
             }
+
             return;
         }
 
         if (!scanner.isScanning) {
             releaseAttachedCameraTracks();
             scanner.clear();
-            if (mountedRef.current) setIsScanning(false);
+
+            if (mountedRef.current) {
+                setIsScanning(false);
+            }
+
             return;
         }
 
@@ -118,80 +159,123 @@ function Scanner({ onScanSuccess }) {
 
         setIsStopping(true);
         setError("");
+
         const stopPromise = Promise.resolve().then(async () => {
             releaseAttachedCameraTracks();
+
             if (scanner.isScanning) {
                 await scanner.stop();
             } else {
                 scanner.clear();
             }
         });
+
         stopPromiseRef.current = stopPromise;
 
         try {
             await stopPromise;
-            if (mountedRef.current) setIsScanning(false);
+
+            if (mountedRef.current) {
+                setIsScanning(false);
+            }
         } catch (stopError) {
-            if (mountedRef.current) setError(getErrorMessage(stopError));
+            if (mountedRef.current) {
+                setError(getErrorMessage(stopError));
+            }
         } finally {
             stopPromiseRef.current = null;
-            if (mountedRef.current) setIsStopping(false);
+
+            if (mountedRef.current) {
+                setIsStopping(false);
+            }
         }
     };
 
     const startScanning = async () => {
         const scanner = scannerRef.current;
-        if (!scanner || isStarting || isScanning || isStopping) return;
+
+        if (!scanner || isStarting || isScanning || isStopping) {
+            return;
+        }
 
         scanHandledRef.current = false;
         stopRequestedRef.current = false;
+
         setError("");
         setIsStarting(true);
+
         const startPromise = Promise.resolve().then(() => {
             if (!mountedRef.current) return null;
+
             return scanner.start(
                 { facingMode: "environment" },
                 cameraConfig,
                 (decodedText) => {
                     if (scanHandledRef.current) return;
+
                     scanHandledRef.current = true;
+
                     onScanSuccess(decodedText);
+
                     void stopScanning();
                 },
                 () => {}
             );
         });
+
         startPromiseRef.current = startPromise;
 
         try {
             await startPromise;
+
             if (mountedRef.current && !stopRequestedRef.current) {
                 setIsScanning(scanner.isScanning);
             }
         } catch (startError) {
-            if (mountedRef.current) setError(getErrorMessage(startError));
+            if (mountedRef.current) {
+                setError(getErrorMessage(startError));
+            }
         } finally {
             startPromiseRef.current = null;
-            if (mountedRef.current) setIsStarting(false);
+
+            if (mountedRef.current) {
+                setIsStarting(false);
+            }
         }
     };
 
     const handleImageScan = async (event) => {
         const file = event.target.files?.[0];
+
         event.target.value = "";
+
         const scanner = scannerRef.current;
-        if (!file || !scanner || isScanning || isStarting || isStopping) return;
+
+        if (
+            !file ||
+            !scanner ||
+            isScanning ||
+            isStarting ||
+            isStopping
+        ) {
+            return;
+        }
 
         setError("");
         setIsReadingFile(true);
+
         try {
             const decodedText = await scanner.scanFile(file, false);
+
             onScanSuccess(decodedText);
         } catch (scanError) {
             setError(getErrorMessage(scanError));
         } finally {
             scanner.clear();
-            if (mountedRef.current) setIsReadingFile(false);
+
+            if (mountedRef.current) {
+                setIsReadingFile(false);
+            }
         }
     };
 
@@ -202,10 +286,16 @@ function Scanner({ onScanSuccess }) {
                     className="scanner-toggle scanner-start"
                     type="button"
                     onClick={startScanning}
-                    disabled={isStarting || isScanning || isStopping || isReadingFile}
+                    disabled={
+                        isStarting ||
+                        isScanning ||
+                        isStopping ||
+                        isReadingFile
+                    }
                 >
                     {isStarting ? "Starting camera…" : "Start camera"}
                 </button>
+
                 <button
                     className="scanner-toggle scanner-stop"
                     type="button"
@@ -214,22 +304,47 @@ function Scanner({ onScanSuccess }) {
                 >
                     {isStopping ? "Stopping camera…" : "Stop camera"}
                 </button>
-                <label className={`scanner-image-button${isScanning || isStarting || isStopping || isReadingFile ? " is-disabled" : ""}`}>
+
+                <label
+                    className={`scanner-image-button${
+                        isScanning ||
+                        isStarting ||
+                        isStopping ||
+                        isReadingFile
+                            ? " is-disabled"
+                            : ""
+                    }`}
+                >
                     {isReadingFile ? "Reading image…" : "Scan an image"}
+
                     <input
                         type="file"
                         accept="image/*"
                         onChange={handleImageScan}
-                        disabled={isScanning || isStarting || isStopping || isReadingFile}
+                        disabled={
+                            isScanning ||
+                            isStarting ||
+                            isStopping ||
+                            isReadingFile
+                        }
                     />
                 </label>
             </div>
+
             {!isScanning && (
                 <div className="scanner-idle">
-                    {isStarting ? "Starting camera…" : "Camera stays off until you start scanning."}
+                    {isStarting
+                        ? "Starting camera…"
+                        : "Camera stays off until you start scanning."}
                 </div>
             )}
-            {error && <p className="scan-error" role="alert">{error}</p>}
+
+            {error && (
+                <p className="scan-error" role="alert">
+                    {error}
+                </p>
+            )}
+
             <div id="reader" className="scanner-viewfinder" />
         </div>
     );
