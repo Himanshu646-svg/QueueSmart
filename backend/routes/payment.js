@@ -358,7 +358,7 @@ router.post('/webhook', async (req, res) => {
                 {
                     razorpayOrderId: payment.order_id,
                     totalAmount: payment.amount,
-                    paymentStatus: { $ne: 'paid' }
+                    paymentStatus: { $in: ['pending', 'failed'] }
                 },
                 {
                     $set: {
@@ -368,7 +368,7 @@ router.post('/webhook', async (req, res) => {
                     }
                 },
                 {
-                    new: true
+                    returnDocument: 'after'
                 }
             );
 
@@ -413,7 +413,7 @@ router.post('/webhook', async (req, res) => {
                 {
                     razorpayOrderId: payment.order_id,
                     totalAmount: payment.amount,
-                    paymentStatus: { $ne: 'paid' }
+                    paymentStatus: 'pending'
                 },
                 {
                     $set: {
@@ -421,7 +421,7 @@ router.post('/webhook', async (req, res) => {
                     }
                 },
                 {
-                    new: true
+                    returnDocument: 'after'
                 }
             );
 
