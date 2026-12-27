@@ -324,10 +324,13 @@ router.post('/webhook', async (req, res) => {
 
         // 8. Signature verified. Process event in next step.
         console.log('Webhook signature verified');
-
+console.log('Webhook event:', req.body.event);
+console.log('Webhook payload:', JSON.stringify(req.body.payload, null, 2));
         return res.status(200).json({
             message: 'Webhook received successfully'
         });
+
+        
 
     } catch (error) {
         console.error('Webhook error:', error);
