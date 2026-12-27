@@ -35,8 +35,14 @@ app.use(cors({
     credentials: true
 }));
 
-app.use(express.json());
-app.use(express.static('public'));
+app.use(express.json({
+    verify: (req, res, buf)=> {
+        if(req.originalUrl == '/api/payment/webhook'){
+            req.rawBody = Buffer.from(buf);
+        }
+    }
+}));
+
 app.use('/api', require('./routes/findproduct'));
 app.use('/', authRoutes);
 app.use('/api/cart', require('./routes/cart'));

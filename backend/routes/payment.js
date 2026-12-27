@@ -8,6 +8,7 @@ const Cart = require('../models/cart');
 const Order = require('../models/order');
 const authenticate = require('../middleware/validate');
 const razorpay = require('../config/razorpay');
+const { buffer } = require('stream/consumers');
 
 
 
@@ -274,6 +275,65 @@ router.get('/orders/:orderId', authenticate, async (req, res) => {
         console.error('Get order error:', error);
         return res.status(500).json({
             message: 'Unable to load order'
+        });
+    }
+});
+
+
+router.post('/webhook', async (req, res) => {
+    try {
+        // 1. Read Razorpay signature from request headers
+        const reqsignature = req.headers['x-razorpay-signature'];
+
+        // 2. Get original raw request body
+        const rawdata = req.rawBody;
+
+        // 3. Validate required data
+        if (
+            !reqsignature ||
+            typeof reqsignature !== 'string' ||
+            !/^[a-f\d]{64}$/i.test(reqsignature) ||
+            !rawdata
+        ) {
+            return res.status(400).json({
+                message: 'Missing or invalid webhook data'
+            });
+        }
+
+        // 4. Generate expected HMAC signature
+        const expectedsignature = crypto
+            .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
+            .update(rawdata)
+            .digest('hex');
+
+        // 5. Convert signatures into Buffers
+        const expected = Buffer.from(expectedsignature, 'hex');
+        const received = Buffer.from(reqsignature, 'hex');
+
+        // 6. Compare signatures safely
+        const isValid =
+            expected.length === received.length &&
+            crypto.timingSafeEqual(expected, received);
+
+        // 7. Reject invalid requests
+        if (!isValid) {
+            return res.status(400).json({
+                message: 'Invalid webhook signature'
+            });
+        }
+
+        // 8. Signature verified. Process event in next step.
+        console.log('Webhook signature verified');
+
+        return res.status(200).json({
+            message: 'Webhook received successfully'
+        });
+
+    } catch (error) {
+        console.error('Webhook error:', error);
+
+        return res.status(500).json({
+            message: 'Webhook processing failed'
         });
     }
 });
