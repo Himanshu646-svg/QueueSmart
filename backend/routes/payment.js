@@ -282,55 +282,178 @@ router.get('/orders/:orderId', authenticate, async (req, res) => {
 
 router.post('/webhook', async (req, res) => {
     try {
-        // 1. Read Razorpay signature from request headers
-        const reqsignature = req.headers['x-razorpay-signature'];
+        // 1. Get Razorpay signature and original request body
+        const receivedSignature = req.headers['x-razorpay-signature'];
+        const rawBody = req.rawBody;
 
-        // 2. Get original raw request body
-        const rawdata = req.rawBody;
-
-        // 3. Validate required data
+        // 2. Validate required data
         if (
-            !reqsignature ||
-            typeof reqsignature !== 'string' ||
-            !/^[a-f\d]{64}$/i.test(reqsignature) ||
-            !rawdata
+            !receivedSignature ||
+            typeof receivedSignature !== 'string' ||
+            !/^[a-f\d]{64}$/i.test(receivedSignature) ||
+            !Buffer.isBuffer(rawBody)
         ) {
             return res.status(400).json({
                 message: 'Missing or invalid webhook data'
             });
         }
 
-        // 4. Generate expected HMAC signature
-        const expectedsignature = crypto
+        if (!process.env.RAZORPAY_WEBHOOK_SECRET) {
+            console.error('RAZORPAY_WEBHOOK_SECRET is missing');
+
+            return res.status(500).json({
+                message: 'Webhook configuration error'
+            });
+        }
+
+        // 3. Generate expected signature
+        const expectedSignature = crypto
             .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
-            .update(rawdata)
+            .update(rawBody)
             .digest('hex');
 
-        // 5. Convert signatures into Buffers
-        const expected = Buffer.from(expectedsignature, 'hex');
-        const received = Buffer.from(reqsignature, 'hex');
+        // 4. Compare signatures safely
+        const expectedBuffer = Buffer.from(expectedSignature, 'hex');
+        const receivedBuffer = Buffer.from(receivedSignature, 'hex');
 
-        // 6. Compare signatures safely
         const isValid =
-            expected.length === received.length &&
-            crypto.timingSafeEqual(expected, received);
+            expectedBuffer.length === receivedBuffer.length &&
+            crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
 
-        // 7. Reject invalid requests
         if (!isValid) {
             return res.status(400).json({
                 message: 'Invalid webhook signature'
             });
         }
 
-        // 8. Signature verified. Process event in next step.
-        console.log('Webhook signature verified');
-console.log('Webhook event:', req.body.event);
-console.log('Webhook payload:', JSON.stringify(req.body.payload, null, 2));
+        // 5. Signature verified
+        const event = req.body.event;
+
+        console.log('Webhook event:', event);
+
+        // 6. Handle successful payment events
+        if (
+            event === 'payment.captured' ||
+            event === 'order.paid'
+        ) {
+            const payment = req.body.payload?.payment?.entity;
+
+            // Validate payment data
+            if (
+                !payment ||
+                payment.status !== 'captured' ||
+                payment.captured !== true ||
+                !payment.id ||
+                !payment.order_id ||
+                !Number.isSafeInteger(payment.amount) ||
+                payment.currency !== 'INR'
+            ) {
+                return res.status(400).json({
+                    message: 'Invalid payment event data'
+                });
+            }
+
+            // Find and atomically update the local order
+            const updatedOrder = await Order.findOneAndUpdate(
+                {
+                    razorpayOrderId: payment.order_id,
+                    totalAmount: payment.amount,
+                    paymentStatus: { $ne: 'paid' }
+                },
+                {
+                    $set: {
+                        paymentStatus: 'paid',
+                        status: 'confirmed',
+                        razorpayPaymentId: payment.id
+                    }
+                },
+                {
+                    new: true
+                }
+            );
+
+            if (updatedOrder) {
+                console.log('Order marked as paid:', updatedOrder._id);
+            } else {
+                // Check whether it was already processed or data mismatched
+                const existingOrder = await Order.findOne({
+                    razorpayOrderId: payment.order_id
+                });
+
+                if (!existingOrder) {
+                    console.error('Local order not found:', payment.order_id);
+                } else if (existingOrder.totalAmount !== payment.amount) {
+                    console.error('Payment amount mismatch:', payment.order_id);
+                } else if (existingOrder.paymentStatus === 'paid') {
+                    console.log('Payment already processed:', payment.order_id);
+                }
+            }
+        }
+
+        // 7. Handle failed payment events
+        else if (event === 'payment.failed') {
+            const payment = req.body.payload?.payment?.entity;
+
+            // Validate failed payment data
+            if (
+                !payment ||
+                payment.status !== 'failed' ||
+                !payment.id ||
+                !payment.order_id ||
+                !Number.isSafeInteger(payment.amount) ||
+                payment.currency !== 'INR'
+            ) {
+                return res.status(400).json({
+                    message: 'Invalid failed payment event data'
+                });
+            }
+
+            // Mark as failed only if the order is not already paid
+            const updatedOrder = await Order.findOneAndUpdate(
+                {
+                    razorpayOrderId: payment.order_id,
+                    totalAmount: payment.amount,
+                    paymentStatus: { $ne: 'paid' }
+                },
+                {
+                    $set: {
+                        paymentStatus: 'failed'
+                    }
+                },
+                {
+                    new: true
+                }
+            );
+
+            if (updatedOrder) {
+                console.log('Order payment marked as failed:', updatedOrder._id);
+            } else {
+                const existingOrder = await Order.findOne({
+                    razorpayOrderId: payment.order_id
+                });
+
+                if (!existingOrder) {
+                    console.error('Local order not found:', payment.order_id);
+                } else if (existingOrder.totalAmount !== payment.amount) {
+                    console.error('Failed payment amount mismatch:', payment.order_id);
+                } else if (existingOrder.paymentStatus === 'paid') {
+                    console.log(
+                        'Ignoring failed event because order is already paid:',
+                        payment.order_id
+                    );
+                }
+            }
+        }
+
+        // 8. Acknowledge unknown events without processing them
+        else {
+            console.log('Unhandled webhook event:', event);
+        }
+
+        // 9. Acknowledge the webhook
         return res.status(200).json({
             message: 'Webhook received successfully'
         });
-
-        
 
     } catch (error) {
         console.error('Webhook error:', error);
