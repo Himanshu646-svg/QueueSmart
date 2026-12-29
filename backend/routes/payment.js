@@ -8,7 +8,6 @@ const Cart = require('../models/cart');
 const Order = require('../models/order');
 const authenticate = require('../middleware/validate');
 const razorpay = require('../config/razorpay');
-const { buffer } = require('stream/consumers');
 
 
 
@@ -328,9 +327,6 @@ router.post('/webhook', async (req, res) => {
 
         // 5. Signature verified
         const event = req.body.event;
-
-        console.log('Webhook event:', event);
-
         // 6. Handle successful payment events
         if (
             event === 'payment.captured' ||
