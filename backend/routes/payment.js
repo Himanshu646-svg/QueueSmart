@@ -1,9 +1,8 @@
-
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const mongoose = require('mongoose');
-
+const WebhookEvent = require('../models/webhookEvent');
 const Cart = require('../models/cart');
 const Order = require('../models/order');
 const authenticate = require('../middleware/validate');
@@ -279,16 +278,18 @@ router.get('/orders/:orderId', authenticate, async (req, res) => {
 });
 
 
+
 router.post('/webhook', async (req, res) => {
+    let webhookEvent;
+
     try {
-        // 1. Get Razorpay signature and original request body
+        // 1. Verify Razorpay signature
         const receivedSignature = req.headers['x-razorpay-signature'];
+        const eventId = req.headers['x-razorpay-event-id'];
         const rawBody = req.rawBody;
 
-        // 2. Validate required data
         if (
             !receivedSignature ||
-            typeof receivedSignature !== 'string' ||
             !/^[a-f\d]{64}$/i.test(receivedSignature) ||
             !Buffer.isBuffer(rawBody)
         ) {
@@ -297,27 +298,15 @@ router.post('/webhook', async (req, res) => {
             });
         }
 
-        if (!process.env.RAZORPAY_WEBHOOK_SECRET) {
-            console.error('RAZORPAY_WEBHOOK_SECRET is missing');
-
-            return res.status(500).json({
-                message: 'Webhook configuration error'
-            });
-        }
-
-        // 3. Generate expected signature
         const expectedSignature = crypto
             .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
             .update(rawBody)
             .digest('hex');
 
-        // 4. Compare signatures safely
-        const expectedBuffer = Buffer.from(expectedSignature, 'hex');
-        const receivedBuffer = Buffer.from(receivedSignature, 'hex');
-
-        const isValid =
-            expectedBuffer.length === receivedBuffer.length &&
-            crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
+        const isValid = crypto.timingSafeEqual(
+            Buffer.from(expectedSignature, 'hex'),
+            Buffer.from(receivedSignature, 'hex')
+        );
 
         if (!isValid) {
             return res.status(400).json({
@@ -325,16 +314,81 @@ router.post('/webhook', async (req, res) => {
             });
         }
 
-        // 5. Signature verified
+        if (!eventId) {
+            return res.status(400).json({
+                message: 'Missing webhook event ID'
+            });
+        }
+
+        // 2. Extract event details
         const event = req.body.event;
-        // 6. Handle successful payment events
+        const payment = req.body.payload?.payment?.entity;
+
+        if (!event) {
+            return res.status(400).json({
+                message: 'Missing event type'
+            });
+        }
+
+        const orderId = payment?.order_id || null;
+        const paymentId = payment?.id || null;
+
+        // 3. Check whether this event was already recorded
+       webhookEvent = await WebhookEvent.findOne({
+    event_id: eventId
+});
+
+if (!webhookEvent) {
+    try {
+        webhookEvent = await WebhookEvent.create({
+            event_id: eventId,
+            event_type: event,
+            order_id: orderId,
+            payment_id: paymentId,
+            payload: req.body,
+            status: 'received'
+        });
+    } catch (error) {
+        if (error.code !== 11000) {
+            throw error;
+        }
+
+        // Another request created this event simultaneously.
+        webhookEvent = await WebhookEvent.findOne({
+            event_id: eventId
+        });
+    }
+}
+
+// Atomically claim the event.
+const claimedEvent = await WebhookEvent.findOneAndUpdate(
+    {
+        event_id: eventId,
+        status: 'received'
+    },
+    {
+        $set: {
+            status: 'processing',
+            error: null,
+            payload: req.body
+        }
+    },
+    { new: true }
+);
+
+if (!claimedEvent) {
+    return res.status(200).json({
+        message: 'Event already being processed or completed'
+    });
+}
+
+webhookEvent = claimedEvent;
+
+        // 4. Handle successful payment
         if (
             event === 'payment.captured' ||
             event === 'order.paid'
         ) {
-            const payment = req.body.payload?.payment?.entity;
-
-            // Validate payment data
             if (
                 !payment ||
                 payment.status !== 'captured' ||
@@ -344,12 +398,9 @@ router.post('/webhook', async (req, res) => {
                 !Number.isSafeInteger(payment.amount) ||
                 payment.currency !== 'INR'
             ) {
-                return res.status(400).json({
-                    message: 'Invalid payment event data'
-                });
+                throw new Error('Invalid payment event data');
             }
 
-            // Find and atomically update the local order
             const updatedOrder = await Order.findOneAndUpdate(
                 {
                     razorpayOrderId: payment.order_id,
@@ -363,34 +414,33 @@ router.post('/webhook', async (req, res) => {
                         razorpayPaymentId: payment.id
                     }
                 },
-                {
-                    returnDocument: 'after'
-                }
+                { new: true }
             );
 
-            if (updatedOrder) {
-                console.log('Order marked as paid:', updatedOrder._id);
-            } else {
-                // Check whether it was already processed or data mismatched
+            if (!updatedOrder) {
                 const existingOrder = await Order.findOne({
                     razorpayOrderId: payment.order_id
                 });
 
                 if (!existingOrder) {
-                    console.error('Local order not found:', payment.order_id);
-                } else if (existingOrder.totalAmount !== payment.amount) {
-                    console.error('Payment amount mismatch:', payment.order_id);
-                } else if (existingOrder.paymentStatus === 'paid') {
-                    console.log('Payment already processed:', payment.order_id);
+                    throw new Error('Local order not found');
+                }
+
+                if (existingOrder.totalAmount !== payment.amount) {
+                    throw new Error('Payment amount mismatch');
+                }
+
+                if (
+                    existingOrder.paymentStatus !== 'paid' ||
+                    existingOrder.razorpayPaymentId !== payment.id
+                ) {
+                    throw new Error('Order state conflict');
                 }
             }
         }
 
-        // 7. Handle failed payment events
+        // 5. Handle failed payment
         else if (event === 'payment.failed') {
-            const payment = req.body.payload?.payment?.entity;
-
-            // Validate failed payment data
             if (
                 !payment ||
                 payment.status !== 'failed' ||
@@ -399,12 +449,9 @@ router.post('/webhook', async (req, res) => {
                 !Number.isSafeInteger(payment.amount) ||
                 payment.currency !== 'INR'
             ) {
-                return res.status(400).json({
-                    message: 'Invalid failed payment event data'
-                });
+                throw new Error('Invalid failed payment event data');
             }
 
-            // Mark as failed only if the order is not already paid
             const updatedOrder = await Order.findOneAndUpdate(
                 {
                     razorpayOrderId: payment.order_id,
@@ -416,42 +463,53 @@ router.post('/webhook', async (req, res) => {
                         paymentStatus: 'failed'
                     }
                 },
-                {
-                    returnDocument: 'after'
-                }
+                { new: true }
             );
 
-            if (updatedOrder) {
-                console.log('Order payment marked as failed:', updatedOrder._id);
-            } else {
+            if (!updatedOrder) {
                 const existingOrder = await Order.findOne({
                     razorpayOrderId: payment.order_id
                 });
 
                 if (!existingOrder) {
-                    console.error('Local order not found:', payment.order_id);
-                } else if (existingOrder.totalAmount !== payment.amount) {
-                    console.error('Failed payment amount mismatch:', payment.order_id);
-                } else if (existingOrder.paymentStatus === 'paid') {
-                    console.log(
-                        'Ignoring failed event because order is already paid:',
-                        payment.order_id
-                    );
+                    throw new Error('Local order not found');
                 }
+
+                if (existingOrder.totalAmount !== payment.amount) {
+                    throw new Error('Payment amount mismatch');
+                }
+
+                // Already paid or failed: don't overwrite its state.
             }
         }
 
-        // 8. Acknowledge unknown events without processing them
+        // 6. Ignore unsupported events
         else {
-            console.log('Unhandled webhook event:', event);
+            webhookEvent.status = 'ignored';
+            await webhookEvent.save();
+
+            return res.status(200).json({
+                message: 'Event ignored'
+            });
         }
 
-        // 9. Acknowledge the webhook
+        // 7. Mark event as processed
+        webhookEvent.status = 'processed';
+        await webhookEvent.save();
+
         return res.status(200).json({
-            message: 'Webhook received successfully'
+            message: 'Webhook processed successfully'
         });
 
     } catch (error) {
+
+        // 8. Record processing failure
+        if (webhookEvent) {
+            webhookEvent.status = 'failed';
+            webhookEvent.error = error.message;
+            await webhookEvent.save();
+        }
+
         console.error('Webhook error:', error);
 
         return res.status(500).json({
@@ -459,5 +517,6 @@ router.post('/webhook', async (req, res) => {
         });
     }
 });
+
 
 module.exports = router;

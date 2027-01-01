@@ -15,7 +15,7 @@ const validate = async (req, res, next) => {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
         const user = await User.findById(decoded.userId)
-            .select('_id name email phone_number role');
+            .select('_id name email phone_number role mustChangePassword');
 
         if (!user) {
             return res.status(401).json({
@@ -27,7 +27,8 @@ const validate = async (req, res, next) => {
             name: user.name,
             email: user.email,
             phone_no: user.phone_number,
-            role: user.role
+            role: user.role,
+            mustChangePassword: user.mustChangePassword
         };
 
         next();
